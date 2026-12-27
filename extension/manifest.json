@@ -1,0 +1,63 @@
+{
+  "manifest_version": 3,
+  "name": "Flipook — Stats vendeurs Vinted",
+  "version": "1.4.0",
+  "description": "Suis les ventes, le CA et le prix moyen de n'importe quel vendeur Vinted.",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://*.vinted.fr/*",
+    "https://*.vinted.be/*",
+    "https://votre-projet.supabase.co/*",
+    "https://*.lovable.app/*",
+    "https://api.momox.de/*",
+    "https://*.aliexpress.com/*",
+    "https://*.temu.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": "icon.png"
+  },
+  "icons": {
+    "48": "icon.png",
+    "128": "icon.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.vinted.fr/*",
+        "https://*.vinted.be/*"
+      ],
+      "js": [
+        "collect.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.lovable.app/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.aliexpress.com/item/*",
+        "https://*.temu.com/*"
+      ],
+      "js": [
+        "supplier.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

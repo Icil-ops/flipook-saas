@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<style>
+  body{width:280px;margin:0;padding:16px;background:#141021;color:#f4f1fb;font-family:system-ui,sans-serif}
+  h1{font-size:18px;margin:0 0 10px;font-weight:800;background:linear-gradient(90deg,#ff5c47,#a855f7);-webkit-background-clip:text;background-clip:text;color:transparent}
+  input{width:100%;box-sizing:border-box;margin:4px 0;padding:8px;border-radius:8px;border:1px solid #ffffff1f;background:#1e1730;color:#fff}
+  input::placeholder{color:#7d7398}
+  button{width:100%;margin-top:8px;padding:9px;border:0;border-radius:8px;background:#ff5c47;color:#fff;font-weight:700;cursor:pointer}
+  button:hover{filter:brightness(1.08)}
+  .s{background:#2a2140;color:#d8d1ec} p{font-size:12px;color:#a79dc4} details{margin-top:12px;font-size:12px;color:#a79dc4}
+</style>
+</head>
+<body>
+  <h1>Flipook</h1>
+  <div id="out">
+    <input id="email" type="email" placeholder="Email Flipook" />
+    <input id="pwd" type="password" placeholder="Mot de passe" />
+    <button id="login">Se connecter</button>
+  </div>
+  <div id="in" hidden>
+    <p>Connecté : <b id="who"></b></p>
+    <p>Ouvre un profil Vinted pour voir ses stats.</p>
+    <button id="logout" class="s">Déconnexion</button>
+  </div>
+  <p id="msg"></p>
+  <details><summary>Réglages</summary><input id="api" placeholder="Adresse du site Flipook" /><button id="save" class="s">Enregistrer</button></details>
+  <script src="config.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
