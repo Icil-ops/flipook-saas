@@ -10,7 +10,7 @@ Outil de suivi pour revendeurs de livres et d'articles d'occasion : statistiques
 ## Ce que fait le logiciel
 
 - **Vendeurs** : chiffre d'affaires estimé, ventes et graphiques d'un vendeur suivi.
-- **Livres** : à partir d'un ISBN, marge nette estimée par plateforme de revente.
+- **Livres** : scan du code-barres, 10 sites de revente classés selon ce qu'il reste après frais, et prix d'achat maximum.
 - **Mes ventes** : prix réel, frais et marge finale, comparés à l'estimation de départ.
 - **Extension Chrome** : collecte dans le navigateur de l'utilisateur. Le serveur ne va jamais lire Vinted lui-même.
 

@@ -1,11 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { eur } from "@/lib/stats";
+import { IsbnScanner } from "@/components/IsbnScanner";
+import { buyCost, buyFees, compareLink, maxBuyPrice, MIN_MARGIN, rankOutlets, SOURCES, toIsbn13, type Source } from "@/lib/books";
 
 export const Route = createFileRoute("/_authenticated/livres")({
   head: () => ({
@@ -20,28 +22,6 @@ export const Route = createFileRoute("/_authenticated/livres")({
   }),
   component: Livres,
 });
-
-const MIN_MARGIN = 2; // marge minimale en € pour dire « rentable »
-
-// Frais d'achat (côté acheteur) — valeurs moyennes 2026, modifiables
-const SOURCES = {
-  Vinted: { fee: (p: number) => 0.7 + p * 0.05, ship: 2.99, note: "Protection acheteur 0,70 € + 5 %" },
-  Leboncoin: { fee: (p: number) => Math.max(0.99, p * 0.04 + 0.99), ship: 3.49, note: "Frais de service ≈ 0,99 € + 4 %" },
-  "Brocante / main propre": { fee: () => 0, ship: 0, note: "Aucun frais" },
-  Autre: { fee: () => 0, ship: 0, note: "Saisis les frais à la main" },
-} as const;
-type Source = keyof typeof SOURCES;
-
-// Plateformes de revente : gain net = prix − frais vendeur − envoi à ta charge
-const OUTLETS = [
-  { name: "Momox", kind: "rachat", net: (p: number) => p, link: (i: string) => `https://www.momox.fr/offer/${i}`, info: "Rachat immédiat, envoi gratuit" },
-  { name: "Recyclivre", kind: "rachat", net: (p: number) => p, link: (i: string) => `https://www.recyclivre.com/rachat?isbn=${i}`, info: "Rachat, envoi gratuit" },
-  { name: "Gibert", kind: "rachat", net: (p: number) => p, link: (i: string) => `https://www.gibert.com/rachat?q=${i}`, info: "Rachat en magasin / ligne" },
-  { name: "Vinted", kind: "vente", net: (p: number) => p, link: (i: string) => `https://www.vinted.fr/catalog?search_text=${i}`, info: "0 frais vendeur, envoi payé par l'acheteur" },
-  { name: "Leboncoin", kind: "vente", net: (p: number) => p, link: (i: string) => `https://www.leboncoin.fr/recherche?text=${i}`, info: "0 frais vendeur, envoi payé par l'acheteur" },
-  { name: "Amazon", kind: "vente", net: (p: number) => p * 0.85 - 1.01 - 3.5, link: (i: string) => `https://www.amazon.fr/s?k=${i}`, info: "15 % + 1,01 € + envoi ≈ 3,50 €" },
-  { name: "Rakuten", kind: "vente", net: (p: number) => p * 0.88 - 0.5 - 3.5 + 2.99, link: (i: string) => `https://fr.shopping.rakuten.com/search/${i}`, info: "≈ 12 % + 0,50 €, forfait port reversé" },
-] as const;
 
 type Book = { title: string; authors?: string; cover?: string; retail?: number };
 
@@ -81,61 +61,70 @@ function Livres() {
   const [isbn, setIsbn] = useState("");
   const [book, setBook] = useState<Book | null>(null);
   const [title, setTitle] = useState("");
-  const [source, setSource] = useState<Source>("Vinted");
+  const [source, setSource] = useState<Source>("Brocante / main propre");
   const [price, setPrice] = useState("");
-  const [ship, setShip] = useState(String(SOURCES.Vinted.ship));
+  const [ship, setShip] = useState("0");
   const [extraFee, setExtraFee] = useState("");
   const [prices, setPrices] = useState<Record<string, string>>({});
+  const [estimated, setEstimated] = useState<Record<string, boolean>>({});
+  const [scan, setScan] = useState(false);
+  const run = useRef(0);
 
   const { data: history = [] } = useQuery({
     queryKey: ["books"],
     queryFn: async () => (await supabase.from("book_checks").select("*").order("created_at", { ascending: false }).limit(100)).data ?? [],
   });
 
-  const clean = isbn.replace(/[^0-9X]/gi, "");
+  const clean = toIsbn13(isbn) ?? "";
 
-  const lookup = async () => {
-    if (clean.length < 10) { toast.error("ISBN invalide"); return; }
-    const b = await fetchBook(clean);
+  const lookup = async (raw = isbn) => {
+    const code = toIsbn13(raw);
+    if (!code) { toast.error("ISBN invalide : vérifie les 13 chiffres du code-barres"); return; }
+    const id = ++run.current; // un nouveau livre annule les réponses du précédent
+    setIsbn(code); setTitle(""); setBook(null); setPrices({}); setEstimated({});
+    const b = await fetchBook(code);
+    if (id !== run.current) return;
     setBook(b);
     if (b) {
       setTitle(b.title);
-      // Estimation automatique du prix d'occasion : ~35 % du neuf pour Vinted/LBC
       if (b.retail) {
         const est = (b.retail * 0.35).toFixed(2);
-        setPrices((p) => ({ Vinted: est, Leboncoin: est, Amazon: (b.retail! * 0.5).toFixed(2), Rakuten: (b.retail! * 0.45).toFixed(2), ...p }));
+        setPrices({ Vinted: est, Leboncoin: est, Amazon: (b.retail * 0.5).toFixed(2) });
+        setEstimated({ Vinted: true, Leboncoin: true, Amazon: true });
       }
     } else toast.message("Livre introuvable, saisis le titre à la main.");
-    const live = await askExtension(clean, b?.title ?? title);
-    if (live && (live.Momox || live.Vinted)) {
-      setPrices((p) => ({ ...p, ...(live.Momox ? { Momox: String(live.Momox) } : {}), ...(live.Vinted ? { Vinted: String(live.Vinted) } : {}) }));
-      toast.success(`Prix réels récupérés${live.Momox ? ` · Momox ${live.Momox} €` : ""}${live.Vinted ? ` · Vinted médiane ${live.Vinted} € (${live.vintedCount} annonces)` : ""}`);
-    } else if (live === null) toast.message("Installe l'extension Flipook (v1.2) pour récupérer les prix Momox et Vinted automatiquement.");
+    const live = await askExtension(code, b?.title ?? "");
+    if (id !== run.current) return;
+    const real = Object.entries({ Momox: live?.Momox, Vinted: live?.Vinted }).filter((x): x is [string, number] => !!x[1]);
+    if (real.length) {
+      setPrices((p) => ({ ...p, ...Object.fromEntries(real.map(([k, v]) => [k, String(v)])) }));
+      setEstimated((e) => ({ ...e, ...Object.fromEntries(real.map(([k]) => [k, false])) }));
+      toast.success(`Prix trouvés : ${real.map(([k, v]) => `${k} ${eur(v)}`).join(", ")}`);
+    } else if (live === null) toast.message("Sans l'extension Flipook sur ordinateur, ouvre les sites et saisis leurs prix.");
   };
 
   const changeSource = (s: Source) => { setSource(s); setShip(String(SOURCES[s].ship)); };
 
   const p = Number(price) || 0;
-  const fees = source === "Autre" ? Number(extraFee) || 0 : SOURCES[source].fee(p);
-  const cost = p ? p + fees + (Number(ship) || 0) : 0;
+  const buy = { source, price: p, ship: Number(ship) || 0, extraFee: Number(extraFee) || 0 };
+  const fees = buyFees(buy);
+  const cost = p ? buyCost(buy) : 0;
 
-  const rows = OUTLETS.map((o) => {
-    const v = Number(prices[o.name]);
-    const net = v ? o.net(v) : null;
-    return { ...o, net, margin: net != null ? net - cost : null };
-  });
-  const best = rows.filter((r) => r.margin != null).sort((a, b) => b.margin! - a.margin!)[0];
-  const ok = best && best.margin! >= MIN_MARGIN;
+  const rows = rankOutlets(prices, estimated).map((r) => ({ ...r, margin: r.received == null ? null : r.received - cost }));
+  const best = rows[0]?.received != null ? rows[0] : undefined;
+  const max = best ? maxBuyPrice(best.received!, buy) : null;
+  const verdict = !best ? null : best.estimated ? "verifier" : max === 0 || (p > 0 && best.margin! < MIN_MARGIN) ? "laisse" : "achete";
+  const ok = verdict === "achete";
 
   const save = async () => {
     const { data: u } = await supabase.auth.getUser();
     if (!u.user || !clean) return;
     const { error } = await supabase.from("book_checks").insert({
-      user_id: u.user.id, isbn: clean, title, buyback_price: best?.net ?? 0, purchase_price: cost, platform: best ? `${source} → ${best.name}` : source,
+      user_id: u.user.id, isbn: clean, title, buyback_price: best?.received ?? 0, purchase_price: cost, platform: best ? `${source} → ${best.name}` : source,
     });
     if (error) { toast.error(error.message); return; }
     toast.success("Enregistré");
-    setIsbn(""); setTitle(""); setPrice(""); setPrices({}); setBook(null);
+    setIsbn(""); setTitle(""); setPrice(""); setPrices({}); setEstimated({}); setBook(null);
     qc.invalidateQueries({ queryKey: ["books"] });
   };
 
@@ -144,14 +133,15 @@ function Livres() {
   return (
     <div className="max-w-5xl">
       <h1 className="text-3xl font-bold">Livres</h1>
-      <p className="mt-1 text-muted-foreground">Scanne l'ISBN, indique où et combien tu l'achètes : Flipook calcule le coût réel (frais + livraison) et ton gain net sur chaque plateforme.</p>
+      <p className="mt-1 text-muted-foreground">Scanne le code-barres : Flipook classe les sites de revente et te dit combien payer au maximum.</p>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1.3fr]">
         <div className="space-y-4 rounded-3xl border border-border bg-card p-6">
           <div className="flex gap-2">
             <Input placeholder="ISBN (code-barres)" value={isbn} onChange={(e) => setIsbn(e.target.value)} onKeyDown={(e) => e.key === "Enter" && lookup()} />
-            <Button variant="secondary" onClick={lookup}>Chercher</Button>
+            <Button variant="secondary" onClick={() => lookup()}>Chercher</Button>
           </div>
+          {scan ? <IsbnScanner onClose={() => setScan(false)} onIsbn={(i) => { setScan(false); void lookup(i); }} /> : <Button className="w-full" onClick={() => setScan(true)}>Scanner le code-barres</Button>}
           {book && (
             <div className="flex gap-3">
               {book.cover && <img src={book.cover} alt={book.title} className="h-24 w-16 rounded object-cover" />}
@@ -177,32 +167,34 @@ function Livres() {
         </div>
 
         <div className="space-y-4">
-          <div className={`rounded-3xl border p-6 text-center ${ok ? "border-primary bg-accent" : "border-border bg-card"}`}>
-            <p className="text-sm text-muted-foreground">Meilleure option {best ? `: ${best.name}` : ""}</p>
-            <p className="font-display text-5xl font-bold">{best ? eur(best.margin!) : "—"}</p>
-            <p className={`mt-2 font-bold ${ok ? "text-primary" : "text-destructive"}`}>
-              {best && p ? (ok ? "Rentable ✓ — achète" : "Pas rentable — passe ton tour") : "Remplis le prix d'achat et au moins une offre"}
+          <div className={`rounded-3xl border p-6 text-center ${ok ? "border-primary border-2 bg-card" : "border-border bg-card"}`}>
+            <p className={`font-bold ${ok ? "text-primary" : verdict === "laisse" ? "text-destructive" : "text-muted-foreground"}`}>
+              {verdict === "achete" ? "Achète" : verdict === "laisse" ? "Laisse-le" : verdict === "verifier" ? "À vérifier : prix estimé" : "Scanne un livre ou saisis un prix de revente"}
             </p>
+            <p className="font-display text-5xl font-bold">{max == null ? "—" : eur(max)}</p>
+            <p className="mt-1 text-sm text-muted-foreground">prix d'achat maximum, pour gagner au moins {eur(MIN_MARGIN)}</p>
+            {best && <p className="mt-3 text-sm">Meilleur site : <b>{best.name}</b>, {eur(best.received!)} pour toi{p > 0 && <>, soit <b>{eur(best.margin!)}</b> de marge</>}</p>}
           </div>
 
           <div className="rounded-3xl border border-border bg-card p-4">
             <p className="mb-2 text-sm font-semibold">2. Revente — prix constaté par plateforme</p>
             <div className="space-y-2">
               {rows.map((r) => (
-                <div key={r.name} className={`grid grid-cols-[1fr_90px_80px] items-center gap-2 rounded-xl p-2 text-sm ${best?.name === r.name ? "bg-accent" : ""}`}>
+                <div key={r.name} className={`grid grid-cols-[1fr_90px_80px] items-center gap-2 rounded-xl p-2 text-sm ${best?.name === r.name ? "ring-1 ring-primary" : ""}`}>
                   <div>
-                    <a href={clean ? r.link(clean) : undefined} target="_blank" rel="noreferrer" className="font-medium underline-offset-2 hover:underline">{r.name} ↗</a>
-                    <span className="ml-2 text-xs text-muted-foreground">{r.kind}</span>
+                    <a href={!r.direct || clean ? r.link(clean) : undefined} target="_blank" rel="noreferrer" className="font-medium underline-offset-2 hover:underline">{r.name} ↗</a>
+                    <span className="ml-2 text-xs text-muted-foreground">{r.kind}{r.estimated ? ", estimé" : ""}</span>
                     <p className="text-xs text-muted-foreground">{r.info}</p>
                   </div>
-                  <Input type="number" step="0.01" placeholder="Prix €" value={prices[r.name] ?? ""} onChange={(e) => setPrices({ ...prices, [r.name]: e.target.value })} />
+                  <Input type="number" step="0.01" placeholder="Prix €" value={prices[r.name] ?? ""} aria-label={`Prix sur ${r.name}`} onChange={(e) => { setPrices({ ...prices, [r.name]: e.target.value }); setEstimated({ ...estimated, [r.name]: false }); }} />
                   <span className={`text-right font-bold ${r.margin == null ? "text-muted-foreground" : r.margin >= MIN_MARGIN ? "text-primary" : "text-destructive"}`}>
                     {r.margin == null ? "—" : eur(r.margin)}
                   </span>
                 </div>
               ))}
             </div>
-            <p className="mt-2 text-xs text-muted-foreground">Les prix Vinted/LBC/Amazon sont pré-estimés depuis le prix neuf quand il est connu. Clique sur une plateforme pour vérifier l'offre réelle.</p>
+            <p className="mt-2 text-xs text-muted-foreground">Un prix « estimé » vient du prix neuf : ouvre le site, puis corrige-le avec le vrai prix.</p>
+            {clean && <a href={compareLink(clean)} target="_blank" rel="noreferrer" className="mt-3 block rounded-xl border border-border p-3 text-center text-sm font-semibold hover:bg-accent">Voir les prix d'une trentaine de sites sur Chasse aux Livres ↗</a>}
           </div>
           <Button className="w-full" onClick={save} disabled={!clean}>Enregistrer cette vérification</Button>
         </div>
